@@ -25,9 +25,12 @@ const LanePath = "/api/v1/symbols/upload-sessions"
 
 const (
 	// LaneMaxBytes is the lane's object ceiling.
-	LaneMaxBytes       int64 = 2 << 30
-	defaultPartTimeout       = 5 * time.Minute
-	abortTimeout             = 30 * time.Second // its own context: the session's may have passed
+	LaneMaxBytes int64 = 2 << 30
+	// DefaultCompletionWait retains the normal session's full completion window.
+	DefaultCompletionWait = 2 * time.Hour
+	defaultPartTimeout    = 5 * time.Minute
+	abortTimeout          = 30 * time.Second // its own context: the session's may have passed
+	laneProgressInterval  = 15 * time.Second
 )
 
 // newLaneHash is the hash pass's hash, a variable only so a test can count
@@ -61,16 +64,26 @@ type LaneRequest struct {
 	Format   string
 	DebugID  string
 	AppKey   string
-	// PartTimeout bounds each part PUT; 5 minutes when zero or negative.
+	// PartTimeout bounds each request and part PUT. It defaults to 5 minutes.
 	PartTimeout time.Duration
+	// CompletionWait covers complete requests and status polling, subject to
+	// session expiry. When zero or negative, it uses DefaultCompletionWait.
+	CompletionWait time.Duration
 }
 
-// LaneResult is a file the lane settled as done.
+// LaneResult describes the file and any session created for it, even on failure.
 type LaneResult struct {
 	SessionID string
 	Size      int64
 	SHA256Hex string
 	Parts     int
+}
+
+// LaneProgress reports the upload phase and time elapsed in that phase.
+type LaneProgress struct {
+	SessionID string
+	State     string
+	Elapsed   time.Duration
 }
 
 // PartError is a failed part PUT. It never carries the presigned URL, which
@@ -102,6 +115,18 @@ func (e *LaneAbortedError) Error() string {
 	return fmt.Sprintf("upload session %s was aborted by the server: %s", e.SessionID, e.Reason)
 }
 
+// LaneCompletionUnknownError means the client could not confirm the final state.
+type LaneCompletionUnknownError struct {
+	SessionID string
+	Err       error
+}
+
+func (e *LaneCompletionUnknownError) Error() string {
+	return fmt.Sprintf("upload session %q: completion outcome unknown: %v", e.SessionID, e.Err)
+}
+
+func (e *LaneCompletionUnknownError) Unwrap() error { return e.Err }
+
 // defaultLanePoll waits 2 s and doubles to 15 s, far inside the edge's shared
 // per-source rate limit.
 func defaultLanePoll(n int) time.Duration {
@@ -125,9 +150,9 @@ type laneSession struct {
 	Parts     []lanePart `json:"parts"`
 }
 
-// UploadLane hashes the file, initiates, PUTs the parts in order, completes
-// and polls until the server settles the session. A failure before complete is
-// accepted aborts the session, so a failed run holds no live session.
+// UploadLane hashes the file, starts the session, transfers parts in order and
+// waits for settlement. It aborts a failed transfer or a session confirmed open
+// after a failed completion request. An unknown completion leaves the session alone.
 func (u *Uploader) UploadLane(ctx context.Context, req LaneRequest) (LaneResult, error) {
 	file, err := os.Open(req.Path)
 	if err != nil {
@@ -167,7 +192,7 @@ func (u *Uploader) UploadLane(ctx context.Context, req LaneRequest) (LaneResult,
 	}
 	res.SessionID, res.Parts = session.SessionID, len(session.Parts)
 	if err := checkPlan(session.Parts, res.Size); err != nil {
-		u.abort(session.SessionID)
+		u.abort(session.SessionID, partTimeout)
 		return res, err
 	}
 	if !session.ExpiresAt.IsZero() {
@@ -176,33 +201,87 @@ func (u *Uploader) UploadLane(ctx context.Context, req LaneRequest) (LaneResult,
 		defer cancel()
 	}
 
+	stopTransfer := startLaneProgress(ctx, u.LaneProgress, session.SessionID, "uploading", laneProgressInterval)
 	var offset int64
 	for _, part := range session.Parts {
 		section := func() io.Reader { return io.NewSectionReader(file, offset, part.Size) }
 		if err := u.retry(ctx, false, func() error { return u.putPart(ctx, part, len(session.Parts), section, partTimeout) }); err != nil {
-			u.abort(session.SessionID)
+			stopTransfer()
+			u.abort(session.SessionID, partTimeout)
 			return res, err
 		}
 		offset += part.Size
 	}
+	stopTransfer()
+	if err := ctx.Err(); err != nil {
+		u.abort(session.SessionID, partTimeout)
+		return res, err
+	}
+	completionWait := req.CompletionWait
+	if completionWait <= 0 {
+		completionWait = DefaultCompletionWait
+	}
+	completionCtx, cancel := context.WithTimeout(ctx, completionWait)
+	defer cancel()
+	stopCompletion := startLaneProgress(completionCtx, u.LaneProgress, session.SessionID, "completing", laneProgressInterval)
+	defer stopCompletion()
+	return res, u.finishLane(completionCtx, session.SessionID, partTimeout)
+}
 
-	complete := map[string]any{"action": "complete", "session_id": session.SessionID}
+func (u *Uploader) finishLane(ctx context.Context, sessionID string, bound time.Duration) error {
+	complete := map[string]any{"action": "complete", "session_id": sessionID}
 	if err := u.retry(ctx, false, func() error {
-		return u.boundedCall(ctx, partTimeout, complete, nil, http.StatusAccepted, http.StatusOK)
+		return u.boundedCall(ctx, bound, complete, nil, http.StatusAccepted, http.StatusOK)
 	}); err != nil {
-		// The client acts only on outcomes it knows: a complete whose reply was
-		// lost may have taken effect, so the session is read, not assumed.
-		// A readable session decides, not the last reply.
+		// A completion whose reply was lost may have taken effect.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return &LaneCompletionUnknownError{SessionID: sessionID, Err: ctxErr}
+		}
 		var now laneSession
-		switch readErr := u.boundedCall(ctx, partTimeout, map[string]any{"action": "status", "session_id": session.SessionID}, &now, http.StatusOK); {
-		case readErr != nil:
-			return res, err // the outcome is still unknown
-		case now.State == "open": // it did not take effect
-			u.abort(session.SessionID)
-			return res, err
+		if readErr := u.boundedCall(ctx, bound, map[string]any{"action": "status", "session_id": sessionID}, &now, http.StatusOK); readErr != nil {
+			return &LaneCompletionUnknownError{SessionID: sessionID, Err: fmt.Errorf("verify status: %w (complete request: %v)", readErr, err)}
+		}
+		switch now.State {
+		case "open":
+			u.abort(sessionID, bound)
+			return err
+		case "done":
+			return nil
+		case "aborted":
+			return &LaneAbortedError{SessionID: sessionID, Reason: now.Reason}
 		}
 	}
-	return res, u.awaitSettled(ctx, session.SessionID, partTimeout)
+	return u.awaitSettled(ctx, sessionID, bound)
+}
+
+// startLaneProgress reports immediately, then at most once per interval.
+// Stopping it waits for the writer before the next phase or result begins.
+func startLaneProgress(ctx context.Context, report func(LaneProgress), sessionID, state string, interval time.Duration) func() {
+	if report == nil {
+		return func() {}
+	}
+	started := time.Now()
+	report(LaneProgress{SessionID: sessionID, State: state})
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stop:
+				return
+			case now := <-ticker.C:
+				report(LaneProgress{SessionID: sessionID, State: state, Elapsed: now.Sub(started)})
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
 }
 
 // checkPlan refuses parts out of order, parts that do not cover the file, or a
@@ -272,22 +351,23 @@ func (u *Uploader) putPart(ctx context.Context, part lanePart, of int, section f
 }
 
 // awaitSettled polls until the session settles. A failed poll is not a
-// verdict: polling goes on until the session's deadline.
+// verdict: retryable polling failures leave the client waiting until its deadline.
 func (u *Uploader) awaitSettled(ctx context.Context, sessionID string, bound time.Duration) error {
 	poll := u.LanePoll
 	if poll == nil {
 		poll = defaultLanePoll
 	}
 	status := map[string]any{"action": "status", "session_id": sessionID}
-	var last error
 	for n := 0; ; n++ {
 		select {
 		case <-time.After(poll(n)):
 		case <-ctx.Done():
-			return fmt.Errorf("upload session %s was not settled before its deadline: %w (last poll: %v)", sessionID, ctx.Err(), last)
+		}
+		if err := ctx.Err(); err != nil {
+			return &LaneCompletionUnknownError{SessionID: sessionID, Err: err}
 		}
 		var session laneSession
-		last = u.boundedCall(ctx, bound, status, &session, http.StatusOK)
+		last := u.boundedCall(ctx, bound, status, &session, http.StatusOK)
 		var apiErr *APIError
 		if errors.As(last, &apiErr) && !apiErr.Retryable() {
 			return last
@@ -303,8 +383,8 @@ func (u *Uploader) awaitSettled(ctx context.Context, sessionID string, bound tim
 }
 
 // abort releases a session the run will not complete, best effort.
-func (u *Uploader) abort(sessionID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), abortTimeout)
+func (u *Uploader) abort(sessionID string, bound time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), min(abortTimeout, bound))
 	defer cancel()
 	_ = u.laneCall(ctx, map[string]any{"action": "abort", "session_id": sessionID}, nil, http.StatusOK)
 }

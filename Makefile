@@ -119,17 +119,17 @@ GO ?= go
 # a bare `go env GOROOT` performs Go's automatic toolchain selection, which downloads
 # a release the module asks for and fails offline when it cannot — so the query meant
 # to find the installed formatter would itself reach the network. Pinned to local, the
-# rule reads exactly as stated: the `go` you have must BE 1.27.3. On the second, it
+# rule reads exactly as stated: the `go` you have must BE 1.27.4. On the second, it
 # stops `go version` reporting the release it would switch TO, which is the value
 # being compared against — the check would confirm itself.
 #
 # And it identifies the FORMATTER, not the command beside it: `go version <file>`
 # reports the release that BUILT that binary, where a bare `go version` reports the
-# `go` command's own. A GOROOT holding a 1.27.3 `bin/go` beside a `bin/gofmt` copied
+# `go` command's own. A GOROOT holding a 1.27.4 `bin/go` beside a `bin/gofmt` copied
 # from another release passes every other check here.
 #
 # The release string is normalised, not pattern-matched: a GOEXPERIMENT build reports
-# `go1.27.3-X:boringcrypto`, and a build tag cannot change gofmt's output, so the
+# `go1.27.4-X:boringcrypto`, and a build tag cannot change gofmt's output, so the
 # `-X:` suffix is stripped before the comparison rather than failing a FIPS install.
 # ⚠ DERIVED FROM go.mod, which is what the workflows install. Written out
 # separately, this was a third spelling of one fact, and the release workflow

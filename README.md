@@ -238,7 +238,7 @@ tasks.register("uploadShardpilotSymbols", Exec) {
 
 ## Development
 
-Go `1.27.3`, stdlib only — no CLI framework, no third-party dependencies. `make fmt` and `make fmt-check` format with the gofmt beside the `go` they resolve, and refuse to run unless that installation reports exactly `go1.27.3`: a newer 1.27.x does not substitute. They derive the exact formatter release from the `go.mod` directive and pin `GOTOOLCHAIN=local`, so nothing here selects or downloads a toolchain: the `go` on your PATH must BE 1.27.3 — a 1.27.3 in the module cache behind an older `go` is refused — and with it installed the targets work offline. `gofmt` is the only formatter; there is no golangci-lint config, matching the org convention for SDK-adjacent repos.
+Go `1.27.4`, stdlib only — no CLI framework, no third-party dependencies. `make fmt` and `make fmt-check` format with the gofmt beside the `go` they resolve, and refuse to run unless that installation reports exactly `go1.27.4`: a newer 1.27.x does not substitute. They derive the exact formatter release from the `go.mod` directive and pin `GOTOOLCHAIN=local`, so nothing here selects or downloads a toolchain: the `go` on your PATH must BE 1.27.4 — a 1.27.4 in the module cache behind an older `go` is refused — and with it installed the targets work offline. `gofmt` is the only formatter; there is no golangci-lint config, matching the org convention for SDK-adjacent repos.
 
 ```sh
 make ci      # gofmt check + go vet + go test + build + analyzer interrupt controls

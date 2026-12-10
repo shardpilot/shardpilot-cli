@@ -25,7 +25,7 @@ import (
 // version` and in every User-Agent.
 var version = developmentVersion
 
-const developmentVersion = "0.4.1-dev"
+const developmentVersion = "0.5.0-dev"
 
 // resolveVersion returns the linker-stamped version when there is one, and
 // otherwise falls back to the module version Go records in the binary.
@@ -85,17 +85,25 @@ func endpointBaseURL(flagValue string, getenv func(string) string) (base, host s
 	if raw == "" {
 		raw = defaultSymbolsURL
 	}
-	parsed, perr := url.Parse(raw)
-	if perr != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", "", fmt.Errorf("invalid endpoint URL %q: need https://host[:port]", raw)
-	}
-	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
-		return "", "", fmt.Errorf("refusing plain http to %s: the API key would be sent unencrypted; use https (http is allowed only to localhost or a loopback address)", parsed.Host)
+	parsed, err := parseEndpointURL(raw)
+	if err != nil {
+		return "", "", err
 	}
 	return strings.TrimRight(raw, "/"), parsed.Host, nil
 }
 
-// newHTTPClient returns the client both commands use. It never follows a
+func parseEndpointURL(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, fmt.Errorf("invalid endpoint URL: need https://host[:port]")
+	}
+	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
+		return nil, fmt.Errorf("refusing plain http to %s: the API key would be sent unencrypted; use https (http is allowed only to localhost or a loopback address)", parsed.Host)
+	}
+	return parsed, nil
+}
+
+// newHTTPClient returns the client used by the network commands. It never follows a
 // redirect: Go keeps the Authorization header on a redirect to the same
 // hostname, whatever the port or scheme, so following one could carry the API
 // key past the https check in endpointBaseURL. The symbols routes never
@@ -149,6 +157,7 @@ const (
 const rootUsage = `usage: shardpilot <command> [arguments]
 
 commands:
+  releases register  register an applied release from CI
   symbols upload   upload debug symbol files to the ShardPilot symbol-upload endpoint
   symbols missing  list the debug symbol files your crashes needed and did not find
   version          print the CLI version
@@ -174,6 +183,12 @@ func Run(argv []string, lookupEnv func(string) (string, bool), stdout, stderr io
 	case "version", "--version":
 		fmt.Fprintf(stdout, "shardpilot %s\n", resolveVersion())
 		return ExitOK
+	case "releases":
+		if len(argv) >= 2 && argv[1] == "register" {
+			return runReleaseRegister(argv[2:], getenv, stdout, stderr)
+		}
+		fmt.Fprint(stderr, rootUsage)
+		return ExitUsage
 	case "symbols":
 		if len(argv) >= 2 && argv[1] == "upload" {
 			return runSymbolsUpload(argv[2:], getenv, lookupEnv, stdout, stderr)

@@ -40,9 +40,13 @@ paths.
 
 A pdb or elf file too large for one request (over 63 MiB) goes through the
 direct multipart lane (POST /api/v1/symbols/upload-sessions): its parts go
-straight to object storage, --timeout bounds each 64 MiB part, and the CLI
-waits for the server to verify the file. A larger file in any other format,
-or any file over 2 GiB, is refused before a request (upload_too_large).
+straight to object storage. --timeout bounds each request and part. The
+completion wait starts with the first complete request and is limited by
+--completion-wait and the server's session expiry. Progress goes
+to stderr with the session ID, phase and time in that phase. If the final
+outcome cannot be confirmed after a completion timeout, the result reports
+completion_unknown and retains the session ID. A larger file in any other
+format, or any file over 2 GiB, is refused before a request (upload_too_large).
 
 Transient failures (5xx, network) are retried 4 times with backoff; 4xx
 rejections are never retried.
@@ -106,13 +110,14 @@ func runSymbolsUpload(args []string, getenv func(string) string, lookupEnv func(
 	fs := flag.NewFlagSet("shardpilot symbols upload", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		baseURL  = fs.String("url", "", "endpoint base URL (default: $SHARDPILOT_SYMBOLS_URL, then https://symbols.shardpilot.com)")
-		channel  = fs.String("channel", "", "build channel (required): develop or release (default: $SHARDPILOT_SYMBOLS_CHANNEL)")
-		platform = fs.String("platform", "", "symbol platform (required): "+strings.Join(symbols.Platforms, ", ")+"; case is ignored, and mac, osx, darwin, win, win64, Windows* target names, linuxarm64, iphone, ipad and ipados are folded")
-		format   = fs.String("format", "auto", "symbol format: auto, breakpad, dsym, pdb, elf, proguard or il2cpp_map")
-		debugID  = fs.String("debug-id", "", "debug identifier, single file only: required for pdb and il2cpp_map, the app build id for proguard, optional for elf")
-		timeout  = fs.Duration("timeout", 5*time.Minute, "upload timeout: per file on the single-request door; per request and per part on the multipart lane, whose session bounds the file")
-		jsonOut  = fs.Bool("json", false, "machine-readable output: one JSON object per file on stdout")
+		baseURL        = fs.String("url", "", "endpoint base URL (default: $SHARDPILOT_SYMBOLS_URL, then https://symbols.shardpilot.com)")
+		channel        = fs.String("channel", "", "build channel (required): develop or release (default: $SHARDPILOT_SYMBOLS_CHANNEL)")
+		platform       = fs.String("platform", "", "symbol platform (required): "+strings.Join(symbols.Platforms, ", ")+"; case is ignored, and mac, osx, darwin, win, win64, Windows* target names, linuxarm64, iphone, ipad and ipados are folded")
+		format         = fs.String("format", "auto", "symbol format: auto, breakpad, dsym, pdb, elf, proguard or il2cpp_map")
+		debugID        = fs.String("debug-id", "", "debug identifier, single file only: required for pdb and il2cpp_map, the app build id for proguard, optional for elf")
+		timeout        = fs.Duration("timeout", 5*time.Minute, "upload timeout: per file on the single-request door; per request and per part on the multipart lane, whose session bounds the file")
+		completionWait = fs.Duration("completion-wait", symbols.DefaultCompletionWait, "maximum wait for multipart completion, including completion requests and status polls, subject to session expiry")
+		jsonOut        = fs.Bool("json", false, "machine-readable output: one JSON object per file on stdout")
 	)
 	fs.Usage = func() {
 		fmt.Fprint(stderr, uploadUsage)
@@ -132,6 +137,9 @@ func runSymbolsUpload(args []string, getenv func(string) string, lookupEnv func(
 
 	if *timeout <= 0 { // one meaning on both doors: the lane would read it as unset
 		return usagef("--timeout must be positive (got %s)", *timeout)
+	}
+	if *completionWait <= 0 {
+		return usagef("--completion-wait must be positive (got %s)", *completionWait)
 	}
 	paths := fs.Args()
 	if len(paths) == 0 {
@@ -203,12 +211,15 @@ func runSymbolsUpload(args []string, getenv func(string) string, lookupEnv func(
 		UserAgent:   "shardpilot-cli/" + resolvedVersion,
 		SDKIdentity: identity,
 		LanePoll:    lanePoll,
+		LaneProgress: func(p symbols.LaneProgress) {
+			fmt.Fprintf(stderr, "shardpilot symbols upload: session=%q state=%s elapsed=%s\n", p.SessionID, p.State, p.Elapsed.Truncate(time.Second))
+		},
 	}
 
 	exitCode := ExitOK
 	uploaded := 0
 	for _, path := range paths {
-		res := uploadOne(uploader, host, path, sendPlatform, sendChannel, explicitFormat, *debugID, *timeout)
+		res := uploadOne(uploader, host, path, sendPlatform, sendChannel, explicitFormat, *debugID, *timeout, *completionWait)
 		if *jsonOut {
 			if err := json.NewEncoder(stdout).Encode(res); err != nil {
 				fmt.Fprintf(stderr, "shardpilot symbols upload: write result: %v\n", err)
@@ -228,7 +239,7 @@ func runSymbolsUpload(args []string, getenv func(string) string, lookupEnv func(
 	return exitCode
 }
 
-func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explicitFormat, debugID string, timeout time.Duration) fileResult {
+func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explicitFormat, debugID string, timeout, completionWait time.Duration) fileResult {
 	res := fileResult{Path: path, Platform: platform, DebugID: debugID}
 	fail := func(exit int, code, message string) fileResult {
 		res.OK = false
@@ -269,7 +280,7 @@ func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explic
 			return fail(ExitUsage, "upload_too_large", fmt.Sprintf("%s is %d bytes: over the multipart lane's 2 GiB", path, info.Size()))
 		}
 		return uploadThroughLane(uploader, host, res, symbols.LaneRequest{Path: path, Platform: platform,
-			Channel: channel, Format: format, DebugID: debugID, PartTimeout: timeout})
+			Channel: channel, Format: format, DebugID: debugID, PartTimeout: timeout, CompletionWait: completionWait})
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -306,8 +317,7 @@ func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explic
 	return res
 }
 
-// uploadThroughLane sends one file through the multipart lane, which bounds
-// itself: each part by --timeout, the whole file by its session's expiry.
+// uploadThroughLane sends one file subject to the request and completion limits.
 func uploadThroughLane(uploader *symbols.Uploader, host string, res fileResult, req symbols.LaneRequest) fileResult {
 	lane, err := uploader.UploadLane(context.Background(), req)
 	res.SessionID = lane.SessionID
@@ -322,9 +332,12 @@ func uploadThroughLane(uploader *symbols.Uploader, host string, res fileResult, 
 	var apiErr *symbols.APIError
 	var partErr *symbols.PartError
 	var aborted *symbols.LaneAbortedError
+	var unknown *symbols.LaneCompletionUnknownError
 	switch {
 	case errors.As(err, &aborted):
 		return fail(ExitRejected, aborted.Reason)
+	case errors.As(err, &unknown):
+		return fail(ExitUnavailable, "completion_unknown")
 	case errors.As(err, &apiErr) && apiErr.Code == "symbol_upload_lane_disabled":
 		res.Status = apiErr.StatusCode
 		err = fmt.Errorf("%s does not serve the multipart upload lane, and the file is too large for one request", host)

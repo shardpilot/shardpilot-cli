@@ -321,6 +321,33 @@ func TestLanePollBacksOffToItsCap(t *testing.T) {
 	}
 }
 
+func TestLaneProgressReportsElapsedWhileWaiting(t *testing.T) {
+	const interval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	updates := make(chan LaneProgress, 2)
+	stop := startLaneProgress(ctx, func(update LaneProgress) {
+		select {
+		case updates <- update:
+		case <-ctx.Done():
+		}
+	}, "s-1", "completing", interval)
+	defer func() {
+		cancel()
+		stop()
+	}()
+	if got := <-updates; got != (LaneProgress{SessionID: "s-1", State: "completing"}) {
+		t.Fatalf("first phase update = %+v", got)
+	}
+	select {
+	case got := <-updates:
+		if got.SessionID != "s-1" || got.State != "completing" || got.Elapsed < interval {
+			t.Fatalf("timed phase update = %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no timed phase update while waiting")
+	}
+}
+
 // A part URL that redirects is refused, never followed. Following it
 // would reach a target checkPlan never saw, with a Referer carrying the
 // presigned query, and could read the target's answer as the part's.

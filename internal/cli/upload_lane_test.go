@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -94,7 +95,8 @@ type laneLine struct {
 	OK        bool   `json:"ok"`
 	SessionID string `json:"session_id"`
 	Error     struct {
-		Code string `json:"code"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	} `json:"error"`
 }
 
@@ -176,5 +178,108 @@ func TestUploadLaneAbortExitsRejectedWithItsReason(t *testing.T) {
 	stdout, _, code := runCLI(t, []string{"symbols", "upload", "--json", "--format", "elf", "--platform", "linux", path}, envWith(d.srv.URL))
 	if res := lines(t, stdout); code != ExitRejected || res[0].OK || res[0].Error.Code != "digest_mismatch" || res[0].SessionID != "s-1" {
 		t.Fatalf("exit %d, result %+v", code, res)
+	}
+}
+
+func TestUploadLaneCompletionProgressAndDeadline(t *testing.T) {
+	const requestTimeout = 120 * time.Millisecond
+	const completionWait = 550 * time.Millisecond
+	for _, tc := range []struct {
+		name           string
+		waitFlag       bool
+		lostCompletion bool
+	}{
+		{name: "selected completion wait", waitFlag: true},
+		{name: "session expiry after a lost reply", lostCompletion: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			smallDoor(t, 4)
+			instantRetries(t)
+			lanePoll = func(int) time.Duration { return 10 * time.Millisecond }
+			small := writeSymFile(t, "small.so", "abc")
+			big := writeSymFile(t, "big.so", "0123456789")
+			var waitEnds time.Time
+			var polls, parts, aborts int
+			var firstPollCanceled bool
+			original := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = original })
+			http.DefaultTransport = symbolsKeyTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > requestTimeout {
+					t.Errorf("%s exceeded the per-request timeout", r.URL.Path)
+				}
+				reply := func(status int, body string) (*http.Response, error) {
+					return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+				}
+				switch r.URL.Path {
+				case symbols.UploadPath:
+					_, _ = io.Copy(io.Discard, r.Body)
+					return reply(http.StatusCreated, createdEnvelope)
+				case "/part":
+					_, _ = io.Copy(io.Discard, r.Body)
+					parts++
+					return reply(http.StatusOK, "")
+				}
+				var req struct{ Action string }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					return nil, err
+				}
+				switch req.Action {
+				case "initiate":
+					expires := time.Now().Add(10 * time.Second)
+					if !tc.waitFlag {
+						expires = time.Now().Add(750 * time.Millisecond)
+						waitEnds = expires
+					}
+					return reply(http.StatusCreated, fmt.Sprintf(`{"session_id":"s-1","state":"open","expires_at":%q,"parts":[{"number":1,"size":10,"url":"https://storage.example.invalid/part"}]}`, expires.Format(time.RFC3339Nano)))
+				case "complete":
+					if waitEnds.IsZero() {
+						waitEnds = time.Now().Add(completionWait)
+					}
+					if tc.lostCompletion {
+						return nil, io.ErrUnexpectedEOF
+					}
+					return reply(http.StatusAccepted, `{"session_id":"s-1","state":"completing"}`)
+				case "status":
+					polls++
+					if tc.waitFlag && polls == 1 {
+						select {
+						case <-r.Context().Done():
+							firstPollCanceled = r.Context().Err() == context.DeadlineExceeded
+							return nil, r.Context().Err()
+						case <-time.After(3 * requestTimeout):
+							t.Error("the unanswered status request outlived its timeout")
+							return nil, context.DeadlineExceeded
+						}
+					}
+					if time.Since(waitEnds) > 300*time.Millisecond {
+						t.Error("status polling outlived the completion deadline")
+						return reply(http.StatusOK, `{"state":"done"}`)
+					}
+					return reply(http.StatusOK, `{"state":"completing"}`)
+				case "abort":
+					aborts++
+				}
+				return reply(http.StatusBadRequest, "")
+			})
+			args := []string{"symbols", "upload", "--json", "--format=elf", "--platform=linux", "--timeout=" + requestTimeout.String()}
+			if tc.waitFlag {
+				args = append(args, "--completion-wait="+completionWait.String())
+			}
+			stdout, stderr, exit := runCLI(t, append(args, small, big), envWith("https://symbols.example.invalid"))
+			if exit != ExitUnavailable || !strings.Contains(stderr, `session="s-1" state=uploading elapsed=`) || !strings.Contains(stderr, `session="s-1" state=completing elapsed=`) {
+				t.Errorf("exit=%d, stderr=%q: want both progress states and a timeout", exit, stderr)
+			}
+			if strings.Count(stderr, `session="s-1"`) != 2 {
+				t.Errorf("short upload should report two phase changes, stderr=%q", stderr)
+			}
+			if waitEnds.IsZero() || time.Until(waitEnds) > 30*time.Millisecond || polls < 2 || parts != 1 || aborts != 0 || (tc.waitFlag && !firstPollCanceled) {
+				t.Errorf("wait remaining=%s polls=%d parts=%d aborts=%d first poll canceled=%t", time.Until(waitEnds), polls, parts, aborts, firstPollCanceled)
+			}
+			res := lines(t, stdout)
+			if len(res) != 2 || !res[0].OK || res[1].OK || res[1].SessionID != "s-1" || res[1].Error.Code != "completion_unknown" || !strings.Contains(res[1].Error.Message, "completion outcome unknown") {
+				t.Errorf("want one success and one unknown completion on stdout, got %+v", res)
+			}
+		})
 	}
 }

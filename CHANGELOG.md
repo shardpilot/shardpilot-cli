@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-06
+
+### Added
+
+- Register a deployed build with `shardpilot releases register` and a scoped CI key. [CI examples and exit codes](CI-RELEASES.md).
+
+### Changed
+
+- Multipart symbol uploads show progress on stderr and accept `--completion-wait`
+  to bound the time spent waiting for the server's result. JSON results stay on stdout.
+
 ## [0.4.1] - 2026-11-09
 
 ### Changed

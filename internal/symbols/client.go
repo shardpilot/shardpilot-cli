@@ -67,6 +67,9 @@ type Uploader struct {
 	// LanePoll returns the wait before status poll n of a lane upload
 	// (0-based). defaultLanePoll when nil.
 	LanePoll func(n int) time.Duration
+	// LaneProgress receives multipart phase changes and periodic updates.
+	// A shared Uploader may call it concurrently for different uploads.
+	LaneProgress func(LaneProgress)
 }
 
 // Request describes one symbol file upload.
