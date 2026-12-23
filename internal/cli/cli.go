@@ -25,7 +25,7 @@ import (
 // version` and in every User-Agent.
 var version = developmentVersion
 
-const developmentVersion = "0.5.0-dev"
+const developmentVersion = "0.6.0-dev"
 
 // resolveVersion returns the linker-stamped version when there is one, and
 // otherwise falls back to the module version Go records in the binary.
@@ -152,19 +152,22 @@ const (
 	// ExitNotServed: the URL does not serve the endpoint — the host answered
 	// 404, or a redirect, which is never followed.
 	ExitNotServed = 4
+	// ExitOpen: the check of a game found something to do.
+	ExitOpen = 5
 )
 
 const rootUsage = `usage: shardpilot <command> [arguments]
 
 commands:
+  check              say what your game sends and what is missing
   releases register  register an applied release from CI
-  symbols upload   upload debug symbol files to the ShardPilot symbol-upload endpoint
-  symbols missing  list the debug symbol files your crashes needed and did not find
-  version          print the CLI version
-  help             show this help
+  symbols upload     upload debug symbol files to the ShardPilot symbol-upload endpoint
+  symbols missing    list the debug symbol files your crashes needed and did not find
+  version            print the CLI version
+  help               show this help
 
-Run "shardpilot symbols upload -h" or "shardpilot symbols missing -h" for a
-command's flags, environment variables, and exit codes.
+Run a command with -h, for example "shardpilot check -h", for its flags and
+environment variables.
 `
 
 // Run executes the CLI and returns its process exit code. lookupEnv (as
@@ -183,6 +186,8 @@ func Run(argv []string, lookupEnv func(string) (string, bool), stdout, stderr io
 	case "version", "--version":
 		fmt.Fprintf(stdout, "shardpilot %s\n", resolveVersion())
 		return ExitOK
+	case "check":
+		return runCheck(argv[1:], getenv, stdout, stderr)
 	case "releases":
 		if len(argv) >= 2 && argv[1] == "register" {
 			return runReleaseRegister(argv[2:], getenv, stdout, stderr)

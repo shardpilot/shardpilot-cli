@@ -5,6 +5,54 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-24
+
+### Added
+
+- **`shardpilot check`** says which of the ten things that are the same in every game arrive
+  from yours, what is missing or refused and why, and which of your own events look like one
+  of the ten. Run it after each build while you connect a game, and before a release:
+
+  ```sh
+  export SHARDPILOT_ANALYTICS_KEY="sp_live_..."
+  shardpilot check --workspace studio --app cafe --environment develop --none purchases,accounts
+  ```
+
+  ```text
+  To do: 1 of 10 lines. To answer: 1 of 10 lines.
+    TO DO  screens       missing: send app.screen_view
+    ?      resources     coins_spent looks like this. If it is, send economy_tx instead. If not, name resources in --none
+  Does your game have the lines with "?"? Send them, or name them in --none.
+    ok     game          last arrival just now
+    ok     progressions  last arrival 2 min ago
+    ok     tutorial      last arrival 25 h ago
+    ok     features      last arrival 14 min ago
+    ok     ads           last arrival 5 h ago
+    none   purchases     not in this game
+    ok     crashes       last arrival 2 days ago
+    none   accounts      not in this game
+  ```
+
+- **It needs an analytics read key** (scope `analytics:read`), not the key of the symbols or
+  releases commands. Create one in the ShardPilot Console under **Integrations → Agent & keys**.
+  The command reads it from `SHARDPILOT_ANALYTICS_KEY` only: there is no flag for it.
+- **Exit code `5`**, from `shardpilot check` alone, means that something is left to do or to
+  answer. `0` means that every line arrives or is named in `--none`, so a release script can
+  stop on the difference.
+
+### Changed
+
+- The binaries are built with Go 1.27.5, which has security fixes in `encoding/json`,
+  `mime/multipart` and `net/http` ([Go release notes](https://go.dev/doc/devel/release#go1.27.5)).
+  `go install` needs Go 1.27.5 or later.
+
+### Fixed
+
+- The install commands in the README name this release. In v0.5.0 they still installed v0.4.1,
+  which has no `releases register`.
+
+The commands of v0.5.0 keep their flags, output and exit codes.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

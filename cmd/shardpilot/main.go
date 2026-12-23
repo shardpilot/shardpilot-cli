@@ -1,8 +1,10 @@
 // Command shardpilot is the ShardPilot developer CLI.
 //
-// v0 ships `shardpilot symbols upload`: upload debug symbol files to
-// ShardPilot's symbol-upload endpoint from developer workstations and CI
-// pipelines.
+// `shardpilot check` says which of the things that are the same in every game
+// arrive from yours. `shardpilot symbols upload` and `shardpilot symbols
+// missing` upload debug symbol files and list the ones that your crashes
+// needed and did not find. `shardpilot releases register` registers a deployed
+// build from CI. `shardpilot help` lists the commands.
 package main
 
 import (

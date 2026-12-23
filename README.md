@@ -1,16 +1,23 @@
 # shardpilot-cli
 
-> Go command-line interface for ShardPilot developers and operators. v0 ships **`shardpilot symbols upload`** — one static binary studios drop into CI to ship debug symbols (Breakpad `.sym`, zipped dSYM, PDB, ELF, R8/ProGuard mappings, IL2CPP line maps) to the ShardPilot crash platform — and **`shardpilot symbols missing`**, which lists the symbol files your crashes needed and did not find.
+> Go command-line interface for ShardPilot developers and operators: one static binary for your machine, your CI and your AI agent.
 
-The wire contract this CLI is built against is the ShardPilot symbol-upload API (`POST /api/v1/symbols/upload`).
+| Command | What it does |
+|---------|--------------|
+| [`shardpilot check`](#checking-what-your-game-sends) | says which of the ten things that are the same in every game arrive from yours, and what to repair |
+| [`shardpilot symbols upload`](#quickstart) | ships debug symbols (Breakpad `.sym`, zipped dSYM, PDB, ELF, R8/ProGuard mappings, IL2CPP line maps) to the ShardPilot crash platform |
+| [`shardpilot symbols missing`](#listing-missing-symbols) | lists the symbol files your crashes needed and did not find |
+| [`shardpilot releases register`](CI-RELEASES.md) | registers a deployed build from CI and returns the ids of its change and event |
+
+The symbols commands are built against the ShardPilot symbol-upload API (`POST /api/v1/symbols/upload`).
 
 The public source snapshot contains the staged files outside `EXPORT-EXCLUDE`. Run `make export-dryrun` to verify the snapshot and its `make ci` plan. The public surface check compares complete repository names in links, API URLs and raw-content URLs with its public allowlist. It also flags explicit codename declarations, decision references and loopback port literals. Its IPv6 port check covers the canonical compressed and fully expanded loopback forms.
 
 ## Status
 
-**v0 — `symbols upload` and `symbols missing` are implemented and tested.**
+**v0 — the four commands above are implemented and tested.**
 
-> **Both commands talk to `https://symbols.shardpilot.com` by default.** Set `--url`, or `SHARDPILOT_SYMBOLS_URL`, only to use a different host. Plain `http://` is refused unless the host is `localhost` or a loopback address, because every request carries your API key. See [Endpoint](#endpoint).
+> **The symbols commands talk to `https://symbols.shardpilot.com` by default, `check` and `releases register` to `https://app.shardpilot.com`.** Set `--url`, or the variable of the command, only to use a different host. Plain `http://` is refused unless the host is `localhost` or a loopback address, because every request carries your API key. See [Endpoint](#endpoint).
 
 ## Install
 
@@ -26,7 +33,7 @@ make build-all        # release matrix in dist/: linux, darwin, windows × amd64
 After a version is published, pin that exact version for source installation:
 
 ```sh
-go install github.com/shardpilot/shardpilot-cli/cmd/shardpilot@v0.4.1
+go install github.com/shardpilot/shardpilot-cli/cmd/shardpilot@v0.6.0
 ```
 
 `go install` compiles the package directly and never applies this repository's
@@ -37,11 +44,11 @@ way.
 For a published release, download the matching archive and `SHA256SUMS`.
 Archives cover Linux, macOS and Windows on amd64 and arm64; each carries the
 static binary, `LICENSE` and `NOTICE`. Unix archives preserve executable mode.
-Select the published version (the examples use `v0.4.1`) and its platform archive:
+Select the published version (the examples use `v0.6.0`) and its platform archive:
 
 ```sh
 set -eu
-version=v0.4.1
+version=v0.6.0
 asset=shardpilot_linux_amd64.tar.gz
 gh release download "$version" --repo shardpilot/shardpilot-cli \
   --pattern "$asset" --pattern SHA256SUMS
@@ -62,12 +69,12 @@ on Windows select a `.zip` and compare `Get-FileHash -Algorithm SHA256` against
 its exact entry in `SHA256SUMS` before extracting. Add the installation directory
 to your `PATH` as needed. Release packaging verifies all six archive digests.
 
-Every symbol upload and listing request, including retries and later pages,
-sends `X-ShardPilot-SDK: cli/<version>`. The version comes from the same linker
+Every request to ShardPilot, including retries and later pages, sends
+`X-ShardPilot-SDK: cli/<version>`. The version comes from the same linker
 stamp or embedded module version as `shardpilot version`; only this header
 removes a leading `v` and SemVer build metadata. `User-Agent` keeps the original
 resolved version. An invalid SemVer version or an identity longer than 64 bytes
-stops either command before it sends a request.
+stops a command before it sends a request.
 
 ## Quickstart
 
@@ -98,8 +105,10 @@ shardpilot symbols upload --json --platform linux a.sym b.sym
 the server's direct multipart lane (`POST /api/v1/symbols/upload-sessions`),
 up to 2 GiB. The CLI hashes the file, sends its 64 MiB parts straight to object
 storage (`--timeout` bounds each part), then waits while the server verifies
-it; the result line adds the bytes and the session id. A larger file in any
-other format, or any file over 2 GiB, fails before a request with
+it (`--completion-wait` bounds that wait). Progress goes to stderr: the session
+id, the phase and the time in it. The result line adds the bytes and the
+session id, and an upload that the server gives up names its reason. A larger
+file in any other format, or any file over 2 GiB, fails before a request with
 `upload_too_large`, and a server that does not serve the lane exits `4`.
 
 Files upload **serially, one result line per file**, and the process exits non-zero if any file failed. Uploads **stream** from disk (multipart over a pipe) — multi-GiB PDBs never need to fit in memory. The CLI declares an **exact `Content-Length`** and sends the `X-Shardpilot-Symbol-Format` admission hint on every upload. **A single request is bounded at 64 MiB** (63 MiB of file, after the multipart frame); a larger pdb or elf goes through the multipart lane above, and any other file over it fails with `upload_too_large`. Transient failures (5xx, network) are retried 4 times with backoff; 4xx rejections are never retried.
@@ -110,7 +119,7 @@ The API key is read **only** from `SHARDPILOT_SYMBOLS_KEY` and sent as `Authoriz
 
 ### Endpoint
 
-Both commands use the same base URL, chosen in this order:
+Both symbols commands use the same base URL, chosen in this order:
 
 1. `--url`;
 2. `SHARDPILOT_SYMBOLS_URL`;
@@ -134,6 +143,7 @@ The CLI appends `/api/v1/symbols/upload` or `/api/v1/symbols/wanted`. The base U
 | `--format` | `auto` | `auto`, `breakpad`, `dsym`, `pdb`, `elf`, `proguard`, or `il2cpp_map` |
 | `--debug-id` | | Debug identifier, single file only. **Required for `pdb` and `il2cpp_map`**; for `proguard` it is **the app build id** and required; optional for `elf` |
 | `--timeout` | `5m` | Upload timeout: per file on the single-request door; per request and per part on the multipart lane, where the session (2 h) bounds the file |
+| `--completion-wait` | `2h` | Multipart lane only: the longest wait for the server's result, counted from the first completion request, with its retries and status polls; the session may end it earlier. A wait that runs out exits `3` with `completion_unknown` and the session id, and the server can still settle that upload |
 | `--json` | off | One JSON result object per file on stdout |
 
 Flags come before file paths: `shardpilot symbols upload [flags] <path>...`
@@ -168,6 +178,70 @@ shardpilot symbols missing
 | `2` | the server rejected the request (4xx other than 404: auth, validation) — never retried |
 | `3` | server or network failure (5xx after retries, timeout) |
 | `4` | this URL does not serve the endpoint (it answered 404, or a redirect, which is never followed) |
+
+## Checking what your game sends
+
+```sh
+export SHARDPILOT_ANALYTICS_KEY="sp_live_..."   # analytics:read scope — env only, never a flag
+shardpilot check --workspace studio --app cafe --environment develop --none purchases,accounts
+```
+
+`shardpilot check` says which of the ten things that are the same in every game arrive from yours, and what to repair:
+
+```text
+To do: 1 of 10 lines. To answer: 1 of 10 lines.
+  TO DO  screens       missing: send app.screen_view
+  ?      resources     coins_spent looks like this. If it is, send economy_tx instead. If not, name resources in --none
+Does your game have the lines with "?"? Send them, or name them in --none.
+  ok     game          last arrival just now
+  ok     progressions  last arrival 2 min ago
+  ok     tutorial      last arrival 25 h ago
+  ok     features      last arrival 14 min ago
+  ok     ads           last arrival 5 h ago
+  none   purchases     not in this game
+  ok     crashes       last arrival 2 days ago
+  none   accounts      not in this game
+```
+
+Run it after each build while you or an AI agent connect a game, until it says `Nothing to do.`, and again before a release.
+
+Create the key in the ShardPilot Console under **Integrations → Agent & keys**. It has the sole scope `analytics:read` and reads one app. The symbols key and the releases key begin with `sp_live_` too, but they are other keys and are refused here. The command trades it for a token that lives for an hour, keeps that token in memory only and prints neither.
+
+These are the ten lines. When nothing arrives for one that your game may lack, that is a question (`?`): send it, or name it in `--none`.
+
+| Line | Arrives with | Your game may lack it |
+|------|--------------|-----------------------|
+| `game` | any event: start the SDK and pass on the player's answer about analytics | no |
+| `progressions` | `progression_start` and `progression_end` | yes |
+| `tutorial` | `tutorial_start`, `tutorial_step_complete` and `tutorial_complete` | yes |
+| `screens` | `app.screen_view` | no |
+| `features` | `app.feature_used` | yes |
+| `resources` | `economy_tx` | yes |
+| `ads` | `ad_impression_revenue` | yes |
+| `purchases` | `purchase` from your server, or a connected store | yes |
+| `crashes` | a crash report of the SDK: send one test report | yes |
+| `accounts` | `account_created` from your server | yes |
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--workspace`, `--app`, `--environment` | *(required)* | Keys of your workspace, app and environment |
+| `--none` | | Lines that your game does not have, divided by commas |
+| `--json` | off | The answer as the service gives it, on stdout |
+| `--timeout` | `30s` | Timeout for the whole check |
+| `--url` | `$SHARDPILOT_ANALYTICS_URL`, then `https://app.shardpilot.com/api/analytics` | Address of the analytics API |
+
+| Code | Meaning |
+|------|---------|
+| `0` | every line arrives or is named in `--none` |
+| `5` | something is left to do or to answer |
+| `1` | usage or local error (bad flags, no key, plain `http://` to a remote host) |
+| `2` | refused: the key is not accepted or may not read this app, or `--none` names a line that does not exist |
+| `3` | service or network failure, too many requests, timeout |
+| `4` | this URL does not serve the check (it answered 404, or a redirect, which is never followed) |
+
+## Registering a release from CI
+
+`shardpilot releases register` tells ShardPilot which build your pipeline has just deployed. It reads a CI key with the sole `releases:write` scope from `SHARDPILOT_RELEASES_KEY`, and a repeated call returns the same ids. [Recipes for GitHub Actions and Jenkins, and the exit codes](CI-RELEASES.md).
 
 ## Symbol formats
 
@@ -238,7 +312,7 @@ tasks.register("uploadShardpilotSymbols", Exec) {
 
 ## Development
 
-Go `1.27.4`, stdlib only — no CLI framework, no third-party dependencies. `make fmt` and `make fmt-check` format with the gofmt beside the `go` they resolve, and refuse to run unless that installation reports exactly `go1.27.4`: a newer 1.27.x does not substitute. They derive the exact formatter release from the `go.mod` directive and pin `GOTOOLCHAIN=local`, so nothing here selects or downloads a toolchain: the `go` on your PATH must BE 1.27.4 — a 1.27.4 in the module cache behind an older `go` is refused — and with it installed the targets work offline. `gofmt` is the only formatter; there is no golangci-lint config, matching the org convention for SDK-adjacent repos.
+Go `1.27.5`, stdlib only — no CLI framework, no third-party dependencies. `make fmt` and `make fmt-check` format with the gofmt beside the `go` they resolve, and refuse to run unless that installation reports exactly `go1.27.5`: a newer 1.27.x does not substitute. They derive the exact formatter release from the `go.mod` directive and pin `GOTOOLCHAIN=local`, so nothing here selects or downloads a toolchain: the `go` on your PATH must BE 1.27.5 — a 1.27.5 in the module cache behind an older `go` is refused — and with it installed the targets work offline. `gofmt` is the only formatter; there is no golangci-lint config, matching the org convention for SDK-adjacent repos.
 
 ```sh
 make ci      # gofmt check + go vet + go test + build + analyzer interrupt controls

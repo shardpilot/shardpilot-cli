@@ -3,6 +3,8 @@ package cli
 import (
 	"io"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -89,7 +91,7 @@ func TestSymbolsKeyHelp(t *testing.T) {
 func TestSymbolsKeyVersion(t *testing.T) {
 	t.Run("development", func(t *testing.T) {
 		stdout, stderr, code := runCLI(t, []string{"version"}, nil)
-		if code != ExitOK || stdout != "shardpilot 0.5.0-dev\n" || stderr != "" {
+		if code != ExitOK || stdout != "shardpilot 0.6.0-dev\n" || stderr != "" {
 			t.Errorf("version: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
 	})
@@ -102,4 +104,22 @@ func TestSymbolsKeyVersion(t *testing.T) {
 			t.Errorf("release version: exit=%d stdout=%q", code, stdout)
 		}
 	})
+}
+
+// The README of v0.5.0 still installed v0.4.1.
+func TestReadmeInstallsThisVersion(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "v" + strings.TrimSuffix(developmentVersion, "-dev")
+	named := regexp.MustCompile(`(?:/cmd/shardpilot@|\nversion=|examples use .)(v[0-9.]*[0-9])`).FindAllStringSubmatch(string(readme), -1)
+	if len(named) != 3 {
+		t.Errorf("the install examples name %d versions, want 3", len(named))
+	}
+	for _, match := range named {
+		if match[1] != want {
+			t.Errorf("an install example names %s, want %s", match[1], want)
+		}
+	}
 }
