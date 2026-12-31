@@ -9,10 +9,8 @@
 # proxy and the checksum database cache a version permanently — deleting or
 # moving the tag afterwards breaks consumers rather than withdrawing the
 # release, and the only sanctioned retraction is a NEW higher version
-# carrying a `retract` directive. The refusals in this workflow are the
-# procedure; there is no separate runbook, and an earlier version of this
-# comment pointed at a release document that does not exist in this
-# repository.
+# carrying a `retract` directive. See CI-RELEASES.md for the export, checks
+# and verification of a published release.
 name: release
 
 on:

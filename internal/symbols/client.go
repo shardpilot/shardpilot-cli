@@ -74,6 +74,8 @@ type Uploader struct {
 
 // Request describes one symbol file upload.
 type Request struct {
+	// AppVersion binds an Android engine shared library to a release.
+	AppVersion string
 	// Path is the local file to stream.
 	Path string
 	// Filename is the multipart part filename; filepath.Base(Path) when
@@ -108,7 +110,8 @@ type UploadedSymbol struct {
 
 // Result is a completed (2xx) upload.
 type Result struct {
-	StatusCode int
+	AppVersion, ABI string
+	StatusCode      int
 	// Attempts is how many HTTP attempts were made, including the
 	// successful one. It is also set alongside a non-nil error.
 	Attempts int
@@ -261,13 +264,16 @@ func (u *Uploader) attempt(ctx context.Context, req Request) (Result, error) {
 
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
 		var envelope struct {
-			Symbol UploadedSymbol `json:"symbol"`
+			Symbol     UploadedSymbol `json:"symbol"`
+			AppVersion string         `json:"app_version"`
+			ABI        string         `json:"abi"`
 		}
 		// The 201 contract carries a SymbolUploadResponse envelope; if a
 		// proxy mangled it the upload still landed, so an unparseable
-		// success body is reported as success with empty metadata.
+		// success body has empty metadata. Versioned callers also check
+		// the binding in the response before reporting success.
 		_ = json.Unmarshal(body, &envelope)
-		return Result{StatusCode: resp.StatusCode, Symbol: envelope.Symbol}, nil
+		return Result{StatusCode: resp.StatusCode, Symbol: envelope.Symbol, AppVersion: envelope.AppVersion, ABI: envelope.ABI}, nil
 	}
 
 	return Result{StatusCode: resp.StatusCode}, newAPIError(resp.StatusCode, body)
@@ -306,6 +312,7 @@ func beginMultipart(mw *multipart.Writer, req Request) (io.Writer, error) {
 		{"channel", req.Channel},
 		{"format", req.Format},
 		{"debug_id", req.DebugID},
+		{"app_version", req.AppVersion},
 	}
 	for _, field := range fields {
 		if field[1] == "" {

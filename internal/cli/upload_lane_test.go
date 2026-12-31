@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ type doors struct {
 	srv        *httptest.Server
 	single     []string // filenames the single-request door received
 	initiated  []string // filenames the lane initiated
+	versions   []string
 	parts      int
 	initStatus int
 	initCode   string
@@ -45,8 +47,13 @@ func newDoors(t *testing.T) *doors {
 			}
 			if err := r.ParseMultipartForm(1 << 20); err == nil {
 				d.single = append(d.single, r.MultipartForm.File["symbol_file"][0].Filename)
+				d.versions = append(d.versions, r.MultipartForm.Value["app_version"]...)
 			}
 			w.WriteHeader(http.StatusCreated)
+			if version := r.FormValue("app_version"); version != "" {
+				fmt.Fprintf(w, `{"status":"created","abi":"arm64-v8a","app_version":%q,"symbol":{"platform":"android","format":"elf","filename":"engine.so","debug_ids":["ABC0"]}}`, version)
+				return
+			}
 			io.WriteString(w, createdEnvelope)
 		case strings.HasPrefix(r.URL.Path, "/store/"):
 			io.Copy(io.Discard, r.Body)
@@ -57,6 +64,9 @@ func newDoors(t *testing.T) *doors {
 			switch req["action"] {
 			case "initiate":
 				d.initiated = append(d.initiated, fmt.Sprint(req["filename"]))
+				if version, ok := req["app_version"]; ok {
+					d.versions = append(d.versions, fmt.Sprint(version))
+				}
 				if d.initStatus != 0 {
 					w.WriteHeader(d.initStatus)
 					fmt.Fprintf(w, `{"error":{"code":%q,"message":"refused"}}`, d.initCode)
@@ -124,8 +134,76 @@ func TestUploadRoutesWhatTheSingleRequestDoorCannotCarryToTheLane(t *testing.T) 
 	if code != ExitOK || len(res) != 2 || !res[0].OK || !res[1].OK || res[1].SessionID != "s-1" {
 		t.Fatalf("exit %d, results %+v, stderr %s", code, res, stderr)
 	}
-	if strings.Join(d.single, ",") != "small.so" || strings.Join(d.initiated, ",") != "big.so" || d.parts != 1 {
+	if len(d.versions) != 0 || strings.Join(d.single, ",") != "small.so" || strings.Join(d.initiated, ",") != "big.so" || d.parts != 1 {
 		t.Fatalf("single-request door got %v, the lane %v with %d parts", d.single, d.initiated, d.parts)
+	}
+}
+
+func engineHeader(class byte, machine uint16) string {
+	header := make([]byte, 64)
+	copy(header, "\x7fELF\x02\x01\x01")
+	header[4] = class
+	binary.LittleEndian.PutUint16(header[16:], 3)
+	binary.LittleEndian.PutUint16(header[18:], machine)
+	binary.LittleEndian.PutUint32(header[20:], 1)
+	return string(header)
+}
+
+func TestUploadAndroidAppVersion(t *testing.T) {
+	smallDoor(t, 64)
+	d := newDoors(t)
+	small := writeSymFile(t, "engine.so", engineHeader(2, 183))
+	large := writeSymFile(t, "engine32.so", engineHeader(1, 40)+"extra")
+	out, stderr, code := runCLI(t, []string{"symbols", "upload", "--json", "--platform", "android", "--app-version", "1.2.3+5", small, large}, envWith(d.srv.URL))
+	if code != ExitOK || len(d.single) != 1 || len(d.initiated) != 1 || strings.Join(d.versions, ",") != "1.2.3+5,1.2.3+5" {
+		t.Fatalf("exit %d, versions %v, stdout %s, stderr %s", code, d.versions, out, stderr)
+	}
+	results := strings.Split(strings.TrimSpace(out), "\n")
+	if len(results) != 2 {
+		t.Fatalf("expected both receipts, got %s", out)
+	}
+	for i, line := range results {
+		var result map[string]any
+		want := []string{"arm64-v8a", "armeabi-v7a"}[i]
+		if err := json.Unmarshal([]byte(line), &result); err != nil || result["ok"] != true || result["abi"] != want || result["app_version"] != "1.2.3+5" {
+			t.Fatalf("receipt: %s, %v", line, err)
+		}
+	}
+}
+
+func TestUploadAndroidNeedsMatchingReceipt(t *testing.T) {
+	file := writeSymFile(t, "engine.so", engineHeader(2, 183))
+	for _, body := range []string{createdEnvelope, `{"app_version":"1","abi":"x86"}`, `{"app_version":"2","abi":"arm64-v8a"}`} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			out, _, code := runCLI(t, []string{"symbols", "upload", "--json", "--platform", "android", "--app-version", "1", file}, envWith(srv.URL))
+			if code != ExitUnavailable || lines(t, out)[0].Error.Code != "binding_unconfirmed" {
+				t.Fatalf("unconfirmed upload reported as success: exit %d, %s", code, out)
+			}
+		})
+	}
+}
+
+func TestUploadAndroidVersionRejectedBeforeRequest(t *testing.T) {
+	d := newDoors(t)
+	file := writeSymFile(t, "engine.so", "not an ELF")
+	for _, args := range [][]string{
+		{"--platform", "linux", "--app-version", "1"},
+		{"--platform", "android", "--app-version="},
+		{"--platform", "android", "--app-version", "1/2"},
+		{"--platform", "android", "--app-version", "1.0", "--format", "elf"},
+		{"--platform", "android", "--app-version", "1.0", "--format", "breakpad"},
+	} {
+		argv := append([]string{"symbols", "upload"}, args...)
+		_, _, code := runCLI(t, append(argv, file), envWith(d.srv.URL))
+		if code != ExitUsage || len(d.single)+len(d.initiated) != 0 {
+			t.Fatalf("%v: exit %d, unexpected upload or usage", args, code)
+		}
 	}
 }
 

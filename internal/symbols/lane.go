@@ -56,7 +56,8 @@ var ErrLaneTooLarge = errors.New("symbol file is over the lane's 2 GiB ceiling")
 
 // LaneRequest describes one file sent through the lane.
 type LaneRequest struct {
-	Path string
+	Path       string
+	AppVersion string
 	// Filename is sent as the file's name; filepath.Base(Path) when empty.
 	Filename string
 	Platform string
@@ -179,6 +180,9 @@ func (u *Uploader) UploadLane(ctx context.Context, req LaneRequest) (LaneResult,
 	body := map[string]any{"action": "initiate", "format": req.Format, "platform": req.Platform,
 		"channel": req.Channel, "filename": req.Filename, "debug_id": req.DebugID, "app_key": req.AppKey,
 		"size": res.Size, "sha256": res.SHA256Hex}
+	if req.AppVersion != "" {
+		body["app_version"] = req.AppVersion
+	}
 	// Only a server 5xx is retried: a lost reply may have created a session.
 	// Each attempt is bounded like a part: no session deadline exists yet.
 	partTimeout := req.PartTimeout

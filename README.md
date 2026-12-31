@@ -33,7 +33,7 @@ make build-all        # release matrix in dist/: linux, darwin, windows × amd64
 After a version is published, pin that exact version for source installation:
 
 ```sh
-go install github.com/shardpilot/shardpilot-cli/cmd/shardpilot@v0.6.0
+go install github.com/shardpilot/shardpilot-cli/cmd/shardpilot@v0.7.0
 ```
 
 `go install` compiles the package directly and never applies this repository's
@@ -44,11 +44,11 @@ way.
 For a published release, download the matching archive and `SHA256SUMS`.
 Archives cover Linux, macOS and Windows on amd64 and arm64; each carries the
 static binary, `LICENSE` and `NOTICE`. Unix archives preserve executable mode.
-Select the published version (the examples use `v0.6.0`) and its platform archive:
+Select the published version (the examples use `v0.7.0`) and its platform archive:
 
 ```sh
 set -eu
-version=v0.6.0
+version=v0.7.0
 asset=shardpilot_linux_amd64.tar.gz
 gh release download "$version" --repo shardpilot/shardpilot-cli \
   --pattern "$asset" --pattern SHA256SUMS
@@ -91,8 +91,8 @@ shardpilot symbols upload --platform ios ./MyApp.app.dSYM.zip
 # Windows PDB — debug_id is required until the server parses PDB metadata
 shardpilot symbols upload --platform windows --debug-id "$DEBUG_ID" ./Build/MyGame.pdb
 
-# An Android .so — ELF is detected from the content
-shardpilot symbols upload --platform android ./obj/arm64-v8a/libgame.so
+# The Android engine library, with an app-scoped symbols key
+shardpilot symbols upload --platform android --channel release --app-version 1.2.3 ./obj/arm64-v8a/libgame.so
 
 # An R8/ProGuard mapping — never detected, so name it; --debug-id is the app build id
 shardpilot symbols upload --platform android --format proguard --debug-id "$APP_BUILD_ID" ./mapping.txt
@@ -138,6 +138,7 @@ The CLI appends `/api/v1/symbols/upload` or `/api/v1/symbols/wanted`. The base U
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--url` | `$SHARDPILOT_SYMBOLS_URL`, then `https://symbols.shardpilot.com` | Endpoint base URL |
+| `--app-version` | omitted | Android engine ELF files only. Supply the version that shipped the library. The CLI detects the ABI per file and reports both values for ordinary and multipart uploads. Omit this flag for other libraries. |
 | `--channel` | `$SHARDPILOT_SYMBOLS_CHANNEL` | *(required)* Build channel of the uploaded symbols: exactly `develop` or `release`. A given flag wins over the variable, even when empty. With neither set, or any other value (an empty one included), the command exits `1` before any request |
 | `--platform` | *(required)* | One of `windows`, `macos`, `linux`, `android`, `ios`, `tvos`, `web`, `ps4`, `ps5`, `xbox`, `switch`, `other`. Case is ignored. `mac`, `osx`, `darwin` → `macos`; `win`, `win64` and `Windows*` target names → `windows`; `linuxarm64` → `linux`; `iphone`, `ipad`, `ipados` → `ios`. Any other value is refused before upload (exit `1`). A symbol is matched to a crash by platform, so a symbol stored under a guessed one would never match |
 | `--format` | `auto` | `auto`, `breakpad`, `dsym`, `pdb`, `elf`, `proguard`, or `il2cpp_map` |

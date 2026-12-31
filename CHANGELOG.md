@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-31
+
+### Added
+
+- `shardpilot symbols upload --app-version` associates an Android engine library with the app version that shipped it. The CLI reads the ABI from each ELF file. Use an app-scoped key with `symbols:write` and the same version your app reports on a crash.
+
+  ```sh
+  shardpilot symbols upload --platform android --channel release --app-version 1.2.3 lib/arm64-v8a/libgame.so
+  ```
+
+  The version travels with small and multipart uploads. Both text and JSON results show the version and ABI. Leave the flag off other libraries.
+
+### Fixed
+
+- `shardpilot check` now exchanges its key at the root of the host, even when the analytics URL includes a path. This fixes authentication failures on the default endpoint.
+- The key instructions for `check` now match **Integrations → Agent & keys** in the Console. Use the key with the `analytics:read` scope. The keys for symbols and releases share its prefix but cannot authorize this check.
+
 ## [0.6.0] - 2026-12-24
 
 ### Added

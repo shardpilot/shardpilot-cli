@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"debug/elf"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -37,6 +39,10 @@ proguard and il2cpp_map are never detected: name them with --format. Files
 are streamed — multi-GiB symbol files never need to fit in memory — and
 uploaded serially, one result line per file. Flags must come before file
 paths.
+
+For Android engine libraries, use --app-version with the version of the
+app that shipped the library and an app-scoped upload key. The ABI comes
+from each ELF file. Leave this flag off other shared libraries.
 
 A pdb or elf file too large for one request (over 63 MiB) goes through the
 direct multipart lane (POST /api/v1/symbols/upload-sessions): its parts go
@@ -93,6 +99,9 @@ type fileResult struct {
 	Status   int                     `json:"status,omitempty"`
 	Attempts int                     `json:"attempts,omitempty"`
 	Symbol   *symbols.UploadedSymbol `json:"symbol,omitempty"`
+	// Version and ABI identify a versioned Android engine upload.
+	AppVersion string `json:"app_version,omitempty"`
+	ABI        string `json:"abi,omitempty"`
 	// SessionID and Bytes describe a file sent through the multipart lane.
 	SessionID string     `json:"session_id,omitempty"`
 	Bytes     int64      `json:"bytes,omitempty"`
@@ -119,6 +128,14 @@ func runSymbolsUpload(args []string, getenv func(string) string, lookupEnv func(
 		completionWait = fs.Duration("completion-wait", symbols.DefaultCompletionWait, "maximum wait for multipart completion, including completion requests and status polls, subject to session expiry")
 		jsonOut        = fs.Bool("json", false, "machine-readable output: one JSON object per file on stdout")
 	)
+	var appVersion string
+	fs.Func("app-version", "app `version` for Android engine ELF files", func(value string) error {
+		if !appVersionPattern.MatchString(value) {
+			return errors.New("use 1 to 128 letters, digits or ._+- and start with a letter or digit")
+		}
+		appVersion = value
+		return nil
+	})
 	fs.Usage = func() {
 		fmt.Fprint(stderr, uploadUsage)
 		fs.PrintDefaults()
@@ -219,7 +236,7 @@ func runSymbolsUpload(args []string, getenv func(string) string, lookupEnv func(
 	exitCode := ExitOK
 	uploaded := 0
 	for _, path := range paths {
-		res := uploadOne(uploader, host, path, sendPlatform, sendChannel, explicitFormat, *debugID, *timeout, *completionWait)
+		res := uploadOne(uploader, host, path, sendPlatform, sendChannel, explicitFormat, *debugID, appVersion, *timeout, *completionWait)
 		if *jsonOut {
 			if err := json.NewEncoder(stdout).Encode(res); err != nil {
 				fmt.Fprintf(stderr, "shardpilot symbols upload: write result: %v\n", err)
@@ -239,7 +256,7 @@ func runSymbolsUpload(args []string, getenv func(string) string, lookupEnv func(
 	return exitCode
 }
 
-func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explicitFormat, debugID string, timeout, completionWait time.Duration) fileResult {
+func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explicitFormat, debugID, appVersion string, timeout, completionWait time.Duration) fileResult {
 	res := fileResult{Path: path, Platform: platform, DebugID: debugID}
 	fail := func(exit int, code, message string) fileResult {
 		res.OK = false
@@ -268,6 +285,16 @@ func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explic
 		}
 	}
 	res.Format = format
+	if appVersion != "" {
+		if platform != "android" || format != symbols.FormatELF {
+			return fail(ExitUsage, "", "--app-version requires an Android engine ELF")
+		}
+		abi, err := androidABI(path)
+		if err != nil {
+			return fail(ExitUsage, "", err.Error())
+		}
+		res.AppVersion, res.ABI = appVersion, abi
+	}
 	if symbols.RequiresDebugID(format) && debugID == "" {
 		return fail(ExitUsage, "", debugIDRequired[format])
 	}
@@ -280,17 +307,19 @@ func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explic
 			return fail(ExitUsage, "upload_too_large", fmt.Sprintf("%s is %d bytes: over the multipart lane's 2 GiB", path, info.Size()))
 		}
 		return uploadThroughLane(uploader, host, res, symbols.LaneRequest{Path: path, Platform: platform,
-			Channel: channel, Format: format, DebugID: debugID, PartTimeout: timeout, CompletionWait: completionWait})
+			AppVersion: appVersion,
+			Channel:    channel, Format: format, DebugID: debugID, PartTimeout: timeout, CompletionWait: completionWait})
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	result, err := uploader.Upload(ctx, symbols.Request{
-		Path:     path,
-		Platform: platform,
-		Channel:  channel,
-		Format:   format,
-		DebugID:  debugID,
+		AppVersion: appVersion,
+		Path:       path,
+		Platform:   platform,
+		Channel:    channel,
+		Format:     format,
+		DebugID:    debugID,
 	})
 	res.Attempts = result.Attempts
 	res.Status = result.StatusCode
@@ -309,12 +338,31 @@ func uploadOne(uploader *symbols.Uploader, host, path, platform, channel, explic
 		}
 		return fail(ExitUnavailable, "", err.Error())
 	}
+	if appVersion != "" && (result.AppVersion != appVersion || result.ABI != res.ABI) {
+		return fail(ExitUnavailable, "binding_unconfirmed", "upload accepted but the server did not confirm the app version and ABI")
+	}
 	res.OK = true
 	if result.Symbol.Filename != "" || result.Symbol.SHA256Hex != "" {
 		symbol := result.Symbol
 		res.Symbol = &symbol
 	}
 	return res
+}
+
+var appVersionPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$`)
+
+func androidABI(path string) (string, error) {
+	f, err := elf.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("read Android engine ELF: %w", err)
+	}
+	defer f.Close()
+	abi := map[elf.Machine]string{elf.EM_AARCH64: "arm64-v8a", elf.EM_ARM: "armeabi-v7a", elf.EM_386: "x86", elf.EM_X86_64: "x86_64"}[f.Machine]
+	wide := f.Machine == elf.EM_AARCH64 || f.Machine == elf.EM_X86_64
+	if abi == "" || f.Type != elf.ET_DYN || f.Data != elf.ELFDATA2LSB || (f.Class == elf.ELFCLASS64) != wide {
+		return "", errors.New("expected an Android shared library with a supported ABI")
+	}
+	return abi, nil
 }
 
 // uploadThroughLane sends one file subject to the request and completion limits.
@@ -371,6 +419,9 @@ func printResult(w io.Writer, res fileResult) {
 		return
 	}
 	line := fmt.Sprintf("ok    %s  format=%s platform=%s", res.Path, res.Format, res.Platform)
+	if res.AppVersion != "" {
+		line += " app_version=" + res.AppVersion + " abi=" + res.ABI
+	}
 	if res.Symbol != nil {
 		if len(res.Symbol.DebugIDs) > 0 {
 			line += " debug_id=" + strings.Join(res.Symbol.DebugIDs, ",")

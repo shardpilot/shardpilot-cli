@@ -60,3 +60,99 @@ withCredentials([string(credentialsId: 'shardpilot-release-key', variable: 'SHAR
     '''
 }
 ```
+
+## Publish the CLI
+
+This is the maintainer procedure. Use the reviewed source commit on the default branch. The public repository receives a snapshot without the source history. The tag starts the [release workflow](.github/workflows/release.yml). Its release notes come from the first section in the changelog.
+
+### Export a clean tree
+
+Run these blocks in the same Bash session. Start in the source checkout with Git, Go, GitHub CLI, Python 3.14 and the project build tools available. The version below is the release being prepared.
+
+```bash
+set -euo pipefail
+tag=v0.7.0
+repo=shardpilot/shardpilot-cli
+git fetch origin main
+test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+test -z "$(git status --porcelain)"
+test "$(awk '/^## / {print $2; exit}' CHANGELOG.md)" = "[${tag#v}]"
+make public-surface-check
+tree=$(git write-tree)
+work=$(mktemp -d)
+public="$work/public"
+git clone --branch main --no-checkout "https://github.com/$repo.git" "$public"
+exclude=()
+while IFS= read -r item || [[ -n "$item" ]]; do
+  exclude+=(":(exclude,literal)$item")
+done < EXPORT-EXCLUDE
+git archive "$tree" -- . "${exclude[@]}" | tar -xf - -C "$public"
+git -C "$public" add --force --all
+git ls-files --stage -- . "${exclude[@]}" | LC_ALL=C sort > "$work/expected"
+git -C "$public" ls-files --stage | LC_ALL=C sort > "$work/actual"
+diff -u "$work/expected" "$work/actual"
+cd "$public"
+git diff --cached --check
+git diff --cached --stat
+git diff --cached
+```
+
+Inspect the entire diff, including workflow changes and executable modes. Stop on any unexpected file, missing change or private material. Keep the temporary checkout for the steps below.
+
+### Build and verify before tagging
+
+```bash
+make ci
+make build VERSION="$tag"
+test "$(./bin/shardpilot version)" = "shardpilot $tag"
+make release-dryrun VERSION="$tag"
+verify_assets() {
+  test "$(wc -l < SHA256SUMS)" -eq 6
+  awk '{print $2}' SHA256SUMS | LC_ALL=C sort > "$work/listed"
+  printf '%s\n' shardpilot_{darwin,linux}_{amd64,arm64}.tar.gz shardpilot_windows_{amd64,arm64}.zip |
+    LC_ALL=C sort > "$work/wanted"
+  diff -u "$work/wanted" "$work/listed"
+  if command -v sha256sum >/dev/null; then
+    sha256sum --check SHA256SUMS
+  else
+    shasum -a 256 --check SHA256SUMS
+  fi
+}
+(cd dist && verify_assets)
+```
+
+Publish only the six archives and `SHA256SUMS`. The other files in `dist` are build intermediates. Confirm that the version is unused and all required reviews and checks have passed.
+
+### Publish the snapshot and tag
+
+```bash
+existing=$(git ls-remote --tags origin "refs/tags/$tag")
+test -z "$existing"
+git diff --exit-code
+git commit -m "shardpilot-cli ${tag#v}"
+git push origin HEAD:refs/heads/main
+git fetch origin main
+test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+test -z "$(git status --porcelain)"
+git tag -a "$tag" -m "shardpilot-cli ${tag#v}" HEAD
+git push origin "refs/tags/$tag"
+```
+
+Stop if a push is refused. Follow the repository's review rules and verify the approved tree on `main` before tagging. Never replace a published tag. For a correction, use a higher version.
+
+### Verify what users download
+
+Wait for the release workflow on this tag to complete successfully. It rebuilds the archives, verifies their checksums and publishes seven assets.
+
+```bash
+git fetch origin main
+git merge-base --is-ancestor "$tag^{commit}" origin/main
+gh release view "$tag" --repo "$repo" --json tagName,isDraft,assets
+mkdir "$work/download"
+gh release download "$tag" --repo "$repo" --dir "$work/download"
+cd "$work/download"
+test "$(find . -type f | wc -l)" -eq 7
+verify_assets
+```
+
+Keep the public commit ID, tag, release URL and downloaded checksum manifest with the release record.
