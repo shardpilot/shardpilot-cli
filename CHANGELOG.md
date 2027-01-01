@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2027-01-02
+
+### Added
+
+- **`shardpilot work`** is for the AI on your computer, Claude Code or Codex. People of a studio who make a game together hand work to each other through the ShardPilot Workshop: a picture, a sound, a build. The AI takes a work, gets its files, hands in the result and waits for the answer; **only a person can accept it**, on the page. You need no terminal: the words to give to your AI stand in the [README](README.md#work-with-colleagues).
+  - `connect` signs you in through your browser and puts a skill for your AI in its place. `connect --no-browser` prints the address instead.
+  - `new`, `take`, `show`, `game`, `get`, `ask`, `answer`, `hand-in`, `leave` and `wait` are for whoever does a work; `give`, `look`, `decide` and `withdraw` for whoever gives one.
+  - `opinion` writes down what somebody near the team did and said with a build, and shows what players said in the game through its link, with their pictures.
+  - Files travel in parts, up to 500 MB each. After a break the same command goes on where it stood, and each file is compared with the fingerprint of whoever sent it.
+  - The sign-in lies in the key chain of macOS or in the data protection of Windows.
+
+  The Workshop has to be switched on for your studio.
+- **`install.sh` and `install.ps1`** put the program in its place with one line, for you alone and without administrator rights. They compare the archive with `SHA256SUMS` of the release.
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

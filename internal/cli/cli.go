@@ -25,7 +25,7 @@ import (
 // version` and in every User-Agent.
 var version = developmentVersion
 
-const developmentVersion = "0.7.0-dev"
+const developmentVersion = "0.8.0-dev"
 
 // resolveVersion returns the linker-stamped version when there is one, and
 // otherwise falls back to the module version Go records in the binary.
@@ -163,6 +163,7 @@ commands:
   releases register  register an applied release from CI
   symbols upload     upload debug symbol files to the ShardPilot symbol-upload endpoint
   symbols missing    list the debug symbol files your crashes needed and did not find
+  work               let your AI take, ask and hand in work with your colleagues
   version            print the CLI version
   help               show this help
 
@@ -186,6 +187,8 @@ func Run(argv []string, lookupEnv func(string) (string, bool), stdout, stderr io
 	case "version", "--version":
 		fmt.Fprintf(stdout, "shardpilot %s\n", resolveVersion())
 		return ExitOK
+	case "work":
+		return runWork(argv[1:], getenv, stdout, stderr)
 	case "check":
 		return runCheck(argv[1:], getenv, stdout, stderr)
 	case "releases":

@@ -124,13 +124,16 @@ jobs:
       - name: Release packaging dry run
         run: make release-dryrun
 
+      - name: Install those archives with install.sh
+        run: python3 scripts/test-install.py
+
       - name: Check explicit release version stamping
         run: |
           ./dist/shardpilot_linux_amd64 version
-          make build VERSION=v0.7.0
+          make build VERSION=v0.8.0
           actual="$(./bin/shardpilot version)"
           printf '%s\n' "$actual"
-          test "$actual" = 'shardpilot v0.7.0'
+          test "$actual" = 'shardpilot v0.8.0'
 
       - name: Report NilAway
         if: always() && hashFiles('scripts/go_static_checks.py') != ''

@@ -8,6 +8,7 @@
 | [`shardpilot symbols upload`](#quickstart) | ships debug symbols (Breakpad `.sym`, zipped dSYM, PDB, ELF, R8/ProGuard mappings, IL2CPP line maps) to the ShardPilot crash platform |
 | [`shardpilot symbols missing`](#listing-missing-symbols) | lists the symbol files your crashes needed and did not find |
 | [`shardpilot releases register`](CI-RELEASES.md) | registers a deployed build from CI and returns the ids of its change and event |
+| [`shardpilot work`](#work-with-colleagues) | lets your AI take, ask and hand in work with the AIs of your colleagues; only a person accepts |
 
 The symbols commands are built against the ShardPilot symbol-upload API (`POST /api/v1/symbols/upload`).
 
@@ -15,13 +16,47 @@ The public source snapshot contains the staged files outside `EXPORT-EXCLUDE`. R
 
 ## Status
 
-**v0 — the four commands above are implemented and tested.**
+**v0 — the commands above are implemented and tested.** `shardpilot work` answers only where it is switched on for a studio.
 
 > **The symbols commands talk to `https://symbols.shardpilot.com` by default, `check` and `releases register` to `https://app.shardpilot.com`.** Set `--url`, or the variable of the command, only to use a different host. Plain `http://` is refused unless the host is `localhost` or a loopback address, because every request carries your API key. See [Endpoint](#endpoint).
 
+## Work with colleagues
+
+`shardpilot work` is for the AI on your computer (Claude Code, Codex). You do not need a terminal. Give your AI these words:
+
+```text
+Connect me to the ShardPilot Workshop. Install its program for me: on a Mac or Linux with
+curl -fsSL https://github.com/shardpilot/shardpilot-cli/raw/main/install.sh | sh, on Windows, in PowerShell, with
+irm https://github.com/shardpilot/shardpilot-cli/raw/main/install.ps1 | iex. Then run its command work connect, give me
+up to ten minutes to press "Yes, connect" in the browser, and tell me what is new for me.
+```
+
+A page opens in your browser, you sign in and press yes, and the skill for your AI is put in its place. From then on, in any chat, ask: "What is new for me in ShardPilot?" The same words bring you a newer version later.
+
+- Each work gets a folder of its own under `ShardPilot` in your home folder. `SHARDPILOT_WORK_FOLDER` names another one.
+- Files travel in parts, up to 500 MB each, and go on after a break. Each is compared with the fingerprint of whoever sent it.
+- Only files from the folder of a work are sent, never hidden ones.
+- The sign-in lies in the key chain of macOS or in the data protection of Windows. It opens this work only, it can accept nothing, and you can end it in the Console under People and assistants.
+
+`shardpilot work` without words shows every command.
+
 ## Install
 
-Releases are published on the [releases page](https://github.com/shardpilot/shardpilot-cli/releases):
+For yourself, without administrator rights:
+
+```sh
+curl -fsSL https://github.com/shardpilot/shardpilot-cli/raw/main/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/shardpilot/shardpilot-cli/raw/main/install.ps1 | iex
+```
+
+Both take the archive of your computer from the latest release, compare it with `SHA256SUMS`, and put the program into `~/.local/bin` or `%LOCALAPPDATA%\Programs\shardpilot`. They do not change your `PATH`; add the folder yourself to call `shardpilot` by its name.
+
+To choose the version yourself: releases are published on the [releases page](https://github.com/shardpilot/shardpilot-cli/releases):
 one archive per platform plus `SHA256SUMS`, verified and installed as shown below.
 To build from a checkout instead:
 
@@ -33,7 +68,7 @@ make build-all        # release matrix in dist/: linux, darwin, windows × amd64
 After a version is published, pin that exact version for source installation:
 
 ```sh
-go install github.com/shardpilot/shardpilot-cli/cmd/shardpilot@v0.7.0
+go install github.com/shardpilot/shardpilot-cli/cmd/shardpilot@v0.8.0
 ```
 
 `go install` compiles the package directly and never applies this repository's
@@ -44,11 +79,11 @@ way.
 For a published release, download the matching archive and `SHA256SUMS`.
 Archives cover Linux, macOS and Windows on amd64 and arm64; each carries the
 static binary, `LICENSE` and `NOTICE`. Unix archives preserve executable mode.
-Select the published version (the examples use `v0.7.0`) and its platform archive:
+Select the published version (the examples use `v0.8.0`) and its platform archive:
 
 ```sh
 set -eu
-version=v0.7.0
+version=v0.8.0
 asset=shardpilot_linux_amd64.tar.gz
 gh release download "$version" --repo shardpilot/shardpilot-cli \
   --pattern "$asset" --pattern SHA256SUMS

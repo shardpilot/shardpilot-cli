@@ -71,7 +71,7 @@ Run these blocks in the same Bash session. Start in the source checkout with Git
 
 ```bash
 set -euo pipefail
-tag=v0.7.0
+tag=v0.8.0
 repo=shardpilot/shardpilot-cli
 git fetch origin main
 test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
